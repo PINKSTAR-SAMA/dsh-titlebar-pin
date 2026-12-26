@@ -1,0 +1,53 @@
+{
+  "name": "dsh-titlebar-pin",
+  "version": "1.0.0",
+  "description": "Adds a pin button beside the Windows title-bar controls to keep the DSH window on top.",
+  "license": "MIT",
+  "author": "PINKSTAR-SAMA",
+  "homepage": "https://github.com/PINKSTAR-SAMA/dsh-titlebar-pin#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PINKSTAR-SAMA/dsh-titlebar-pin.git"
+  },
+  "bugs": {
+    "url": "https://github.com/PINKSTAR-SAMA/dsh-titlebar-pin/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "windows",
+    "always-on-top",
+    "pin",
+    "titlebar"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./client/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib",
+    "client",
+    "src",
+    "cordis.patch.yml",
+    "LICENSE",
+    "locale/*.json",
+    "docs",
+    "assets",
+    "icon.svg",
+    "README.md",
+    "scripts/install-helper.ps1"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  }
+}

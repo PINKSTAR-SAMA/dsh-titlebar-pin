@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Always on top",
+    "description": "Adds a pin button beside the Windows title-bar controls to keep the DSH window above other windows.",
+    "detail": "docs/DETAIL.en.md"
+  }
+}
