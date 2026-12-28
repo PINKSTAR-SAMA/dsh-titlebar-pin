@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Always on top",
-    "description": "Adds a pin button beside the Windows title-bar controls to keep the DSH window above other windows.",
+    "title": "Always on top (center on unpin)",
+    "description": "Adds a Windows title-bar pin: click to keep the DSH window on top, hold and drag to snap it to a corner or half of the screen; unpinning a snapped window restores the default startup size at the center of the work area.",
     "detail": "docs/DETAIL.en.md"
   }
 }

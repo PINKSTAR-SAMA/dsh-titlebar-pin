@@ -1,4 +1,4 @@
 - insert:
     - id: always-on-top
-      name: 'dsh-titlebar-pin'
+      name: 'dsh-always-on-top-c'
       config: {}

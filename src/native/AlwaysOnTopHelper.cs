@@ -27,11 +27,23 @@ namespace DshAlwaysOnTop
         private const int SWP_NOMOVE = 0x0002;
         private const int SWP_NOACTIVATE = 0x0010;
         private const int SWP_NOOWNERZORDER = 0x0200;
+        private const int SW_RESTORE = 9;
+        private const uint MONITOR_DEFAULTTONEAREST = 2;
+        private const uint SPI_GETWORKAREA = 0x0030;
         private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT { public int Left, Top, Right, Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MONITORINFO
+        {
+            public int Size;
+            public RECT Monitor;
+            public RECT Work;
+            public uint Flags;
+        }
 
         [DllImport("user32.dll")]
         private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
@@ -66,6 +78,30 @@ namespace DshAlwaysOnTop
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, int flags);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsZoomed(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int command);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
+
+        [DllImport("user32.dll")]
+        private static extern bool SystemParametersInfo(uint action, uint param, out RECT value, uint winIni);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
         private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
         private const uint TOKEN_QUERY = 0x0008;
@@ -245,6 +281,163 @@ namespace DshAlwaysOnTop
                 "\",\"callerIntegrity\":\"" + CallerIntegrity() + "\"}";
         }
 
+        private static RECT WorkArea(IntPtr hWnd)
+        {
+            IntPtr monitor = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
+            if (monitor != IntPtr.Zero)
+            {
+                MONITORINFO info = new MONITORINFO();
+                info.Size = Marshal.SizeOf(typeof(MONITORINFO));
+                if (GetMonitorInfo(monitor, ref info)) return info.Work;
+            }
+            RECT fallback;
+            if (SystemParametersInfo(SPI_GETWORKAREA, 0, out fallback, 0)) return fallback;
+            throw new InvalidOperationException("The monitor work area is unavailable.");
+        }
+
+        /// <summary>
+        /// Map an eight-way snap zone to an exact rectangle inside the monitor's work area.
+        /// Corners are quarter-screen rectangles; edges are half-screen rectangles.
+        /// </summary>
+        private static bool ZoneBounds(string zone, RECT work, out RECT target)
+        {
+            int width = work.Right - work.Left;
+            int height = work.Bottom - work.Top;
+            int halfWidth = width / 2;
+            int halfHeight = height / 2;
+            int midX = work.Left + halfWidth;
+            int midY = work.Top + halfHeight;
+            target = new RECT();
+
+            switch (zone)
+            {
+                case "top-left":
+                    target.Left = work.Left; target.Top = work.Top; target.Right = midX; target.Bottom = midY; return true;
+                case "top-right":
+                    target.Left = midX; target.Top = work.Top; target.Right = work.Right; target.Bottom = midY; return true;
+                case "bottom-left":
+                    target.Left = work.Left; target.Top = midY; target.Right = midX; target.Bottom = work.Bottom; return true;
+                case "bottom-right":
+                    target.Left = midX; target.Top = midY; target.Right = work.Right; target.Bottom = work.Bottom; return true;
+                case "left":
+                    target.Left = work.Left; target.Top = work.Top; target.Right = midX; target.Bottom = work.Bottom; return true;
+                case "right":
+                    target.Left = midX; target.Top = work.Top; target.Right = work.Right; target.Bottom = work.Bottom; return true;
+                case "top":
+                    target.Left = work.Left; target.Top = work.Top; target.Right = work.Right; target.Bottom = midY; return true;
+                case "bottom":
+                    target.Left = work.Left; target.Top = midY; target.Right = work.Right; target.Bottom = work.Bottom; return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// DSH enforces a minimum window size. When the requested half-screen size
+        /// is smaller than that minimum, keep the requested outer edge anchored
+        /// and nudge the window inward far enough to remain inside the work area.
+        /// </summary>
+        private static void AnchoredPosition(string zone, RECT target, RECT work, int width, int height,
+            out int x, out int y)
+        {
+            switch (zone)
+            {
+                case "top-left":
+                    x = target.Left; y = target.Top; break;
+                case "top-right":
+                    x = target.Right - width; y = target.Top; break;
+                case "bottom-left":
+                    x = target.Left; y = target.Bottom - height; break;
+                case "bottom-right":
+                    x = target.Right - width; y = target.Bottom - height; break;
+                case "left":
+                    x = target.Left; y = work.Top; break;
+                case "right":
+                    x = target.Right - width; y = work.Top; break;
+                case "top":
+                    x = work.Left + (work.Right - work.Left - width) / 2; y = target.Top; break;
+                default:
+                    x = work.Left + (work.Right - work.Left - width) / 2; y = target.Bottom - height; break;
+            }
+            int maxX = work.Right - width;
+            int maxY = work.Bottom - height;
+            if (x < work.Left) x = work.Left;
+            if (y < work.Top) y = work.Top;
+            if (x > maxX) x = Math.Max(work.Left, maxX);
+            if (y > maxY) y = Math.Max(work.Top, maxY);
+        }
+
+        private static bool AnchoredToZone(string zone, RECT target, RECT work, WindowInfo current, int tolerance)
+        {
+            int left = current.Left, top = current.Top;
+            int right = current.Left + current.Width, bottom = current.Top + current.Height;
+            int targetWidth = target.Right - target.Left;
+            int targetHeight = target.Bottom - target.Top;
+            bool atLeastTarget = current.Width >= targetWidth - tolerance && current.Height >= targetHeight - tolerance;
+            switch (zone)
+            {
+                case "top-left":
+                    return atLeastTarget && Math.Abs(left - target.Left) <= tolerance && Math.Abs(top - target.Top) <= tolerance;
+                case "top-right":
+                    return atLeastTarget && Math.Abs(right - target.Right) <= tolerance && Math.Abs(top - target.Top) <= tolerance;
+                case "bottom-left":
+                    return atLeastTarget && Math.Abs(left - target.Left) <= tolerance && Math.Abs(bottom - target.Bottom) <= tolerance;
+                case "bottom-right":
+                    return atLeastTarget && Math.Abs(right - target.Right) <= tolerance && Math.Abs(bottom - target.Bottom) <= tolerance;
+                case "left":
+                    return current.Height >= targetHeight - tolerance && Math.Abs(left - target.Left) <= tolerance && Math.Abs(top - work.Top) <= tolerance;
+                case "right":
+                    return current.Height >= targetHeight - tolerance && Math.Abs(right - target.Right) <= tolerance && Math.Abs(top - work.Top) <= tolerance;
+                case "top":
+                    return current.Width >= targetWidth - tolerance && current.Height >= targetHeight - tolerance && Math.Abs(top - target.Top) <= tolerance;
+                default:
+                    return current.Width >= targetWidth - tolerance && current.Height >= targetHeight - tolerance && Math.Abs(bottom - target.Bottom) <= tolerance;
+            }
+        }
+
+        /// <summary>
+        /// Place a default-sized window either at the work-area center or on a
+        /// selected boundary. Side anchors center the other axis; corners stay
+        /// in their respective corner.
+        /// </summary>
+        private static bool ResetPosition(string anchor, RECT work, int width, int height, out int x, out int y)
+        {
+            int workWidth = work.Right - work.Left;
+            int workHeight = work.Bottom - work.Top;
+            int centerX = work.Left + (workWidth - width) / 2;
+            int centerY = work.Top + (workHeight - height) / 2;
+            switch (anchor)
+            {
+                case "center":
+                    x = centerX; y = centerY; break;
+                case "top-left":
+                    x = work.Left; y = work.Top; break;
+                case "top-right":
+                    x = work.Right - width; y = work.Top; break;
+                case "bottom-left":
+                    x = work.Left; y = work.Bottom - height; break;
+                case "bottom-right":
+                    x = work.Right - width; y = work.Bottom - height; break;
+                case "left":
+                    x = work.Left; y = centerY; break;
+                case "right":
+                    x = work.Right - width; y = centerY; break;
+                case "top":
+                    x = centerX; y = work.Top; break;
+                case "bottom":
+                    x = centerX; y = work.Bottom - height; break;
+                default:
+                    x = 0; y = 0; return false;
+            }
+            int maxX = work.Right - width;
+            int maxY = work.Bottom - height;
+            if (x < work.Left) x = work.Left;
+            if (y < work.Top) y = work.Top;
+            if (x > maxX) x = Math.Max(work.Left, maxX);
+            if (y > maxY) y = Math.Max(work.Top, maxY);
+            return true;
+        }
+
         /// <summary>Inspect or change the visible top-level DSH window for one PID.</summary>
         private static string Execute(string action, uint pid, string request)
         {
@@ -294,16 +487,140 @@ namespace DshAlwaysOnTop
                 return "{\"ok\":true,\"pinned\":" + (current.TopMost ? "true" : "false") + ",\"window\":" + WindowJson(current) + "}";
             }
 
-            return FailureJson("INVALID_ACTION", "expected state, set, or list");
+            if (action == "restore")
+            {
+                if (picked == null)
+                    return FailureJson("WINDOW_NOT_FOUND", "no visible DSH main window belongs to this process");
+                string[] parts = request.Split(new char[] { ',' }, StringSplitOptions.None);
+                int width, height;
+                if (parts.Length != 3 ||
+                    !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out width) ||
+                    !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out height) ||
+                    width <= 0 || height <= 0)
+                    return FailureJson("INVALID_BOUNDS", "restore requires width,height,anchor with positive width and height");
+                string anchor = parts[2];
+                RECT work = WorkArea(picked.Handle);
+                int workWidth = work.Right - work.Left;
+                int workHeight = work.Bottom - work.Top;
+                if (width > workWidth) width = workWidth;
+                if (height > workHeight) height = workHeight;
+                int left, top;
+                if (!ResetPosition(anchor, work, width, height, out left, out top))
+                    return FailureJson("INVALID_ANCHOR", "unknown restore anchor: " + anchor);
+
+                if (IsZoomed(picked.Handle) || IsIconic(picked.Handle))
+                    ShowWindow(picked.Handle, SW_RESTORE);
+                bool changed = SetWindowPos(picked.Handle, HWND_NOTOPMOST, left, top, width, height,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                int error = Marshal.GetLastWin32Error();
+                if (!changed || !IsWindow(picked.Handle))
+                    return FailureJson("SET_WINDOW_POS_FAILED", "SetWindowPos failed while restoring the default window bounds (Win32 error " + error.ToString(CultureInfo.InvariantCulture) + ")");
+                System.Threading.Thread.Sleep(40);
+                WindowInfo current = null;
+                foreach (WindowInfo w in WindowsOf(pid))
+                {
+                    if (w.Handle == picked.Handle) { current = w; break; }
+                }
+                if (current == null)
+                    return FailureJson("WINDOW_NOT_FOUND", "the DSH window disappeared while restoring it");
+                if (current.TopMost)
+                    return FailureJson("STATE_NOT_APPLIED", "Windows did not release the topmost state");
+                int tolerance = 2;
+                if (Math.Abs(current.Left - left) > tolerance || Math.Abs(current.Top - top) > tolerance ||
+                    Math.Abs(current.Width - width) > tolerance || Math.Abs(current.Height - height) > tolerance)
+                    return FailureJson("WINDOW_POSITION_MISMATCH", "Windows did not apply the default window bounds");
+                return "{\"ok\":true,\"pinned\":false,\"anchor\":\"" + Escape(anchor) + "\",\"window\":" + WindowJson(current) + "}";
+            }
+
+            if (action == "snap")
+            {
+                if (picked == null)
+                    return FailureJson("WINDOW_NOT_FOUND", "no visible DSH main window belongs to this process");
+                RECT work = WorkArea(picked.Handle);
+                RECT target;
+                if (!ZoneBounds(request, work, out target))
+                    return FailureJson("INVALID_ZONE", "unknown snap zone: " + request);
+
+                // SetWindowPos cannot reposition a maximized or minimized window reliably.
+                // Restore first so the requested bounds and topmost style are both applied.
+                if (IsZoomed(picked.Handle) || IsIconic(picked.Handle))
+                {
+                    ShowWindow(picked.Handle, SW_RESTORE);
+                }
+                bool changed = SetWindowPos(picked.Handle, HWND_TOPMOST, target.Left, target.Top,
+                    target.Right - target.Left, target.Bottom - target.Top,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                int error = Marshal.GetLastWin32Error();
+                if (!changed || !IsWindow(picked.Handle))
+                    return FailureJson("SET_WINDOW_POS_FAILED", "SetWindowPos failed with Win32 error " + error.ToString(CultureInfo.InvariantCulture) + " (caller " + CallerIntegrity() + ", DSH window " + IntegrityOf(picked.Pid) + ")");
+
+                // Let DWM finish the move before checking the resulting rectangle and style.
+                System.Threading.Thread.Sleep(40);
+                WindowInfo current = null;
+                foreach (WindowInfo w in WindowsOf(pid))
+                {
+                    if (w.Handle == picked.Handle) { current = w; break; }
+                }
+                if (current == null)
+                    return FailureJson("WINDOW_NOT_FOUND", "the DSH window disappeared while moving it");
+                if (!current.TopMost)
+                    return FailureJson("STATE_NOT_APPLIED", "Windows did not keep the requested window above other windows");
+                int tolerance = 2;
+                bool clamped = !AnchoredToZone(request, target, work, current, tolerance);
+                if (clamped)
+                {
+                    // The window manager enforced a minimum width or height. Keep
+                    // the requested corner/edge anchored instead of reporting the
+                    // unavoidable size difference as a failed move.
+                    int x, y;
+                    AnchoredPosition(request, target, work, current.Width, current.Height, out x, out y);
+                    bool adjusted = SetWindowPos(picked.Handle, HWND_TOPMOST, x, y, current.Width, current.Height,
+                        SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                    error = Marshal.GetLastWin32Error();
+                    if (!adjusted || !IsWindow(picked.Handle))
+                        return FailureJson("SET_WINDOW_POS_FAILED", "SetWindowPos failed while anchoring the resized window (Win32 error " + error.ToString(CultureInfo.InvariantCulture) + ")");
+                    System.Threading.Thread.Sleep(40);
+                    current = null;
+                    foreach (WindowInfo w in WindowsOf(pid))
+                    {
+                        if (w.Handle == picked.Handle) { current = w; break; }
+                    }
+                    if (current == null)
+                        return FailureJson("WINDOW_NOT_FOUND", "the DSH window disappeared while anchoring it");
+                    if (!current.TopMost)
+                        return FailureJson("STATE_NOT_APPLIED", "Windows did not keep the requested window above other windows");
+                }
+                if (!AnchoredToZone(request, target, work, current, tolerance))
+                    return FailureJson("WINDOW_POSITION_MISMATCH", "Windows did not apply the requested window position");
+                bool sizeClamped = current.Width > (target.Right - target.Left) + tolerance || current.Height > (target.Bottom - target.Top) + tolerance;
+                return "{\"ok\":true,\"pinned\":true,\"clamped\":" + (sizeClamped ? "true" : "false") + ",\"window\":" + WindowJson(current) + "}";
+            }
+
+            return FailureJson("INVALID_ACTION", "expected state, set, restore, snap, or list");
+        }
+
+        private static void EnableDpiAwareness()
+        {
+            try
+            {
+                if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+            }
+            catch (EntryPointNotFoundException) { }
+            catch (DllNotFoundException) { }
+            try { SetProcessDPIAware(); }
+            catch (EntryPointNotFoundException) { }
         }
 
         private static int Main(string[] args)
         {
             try
             {
+                // Window rectangles and mouse positions used by DSH are physical pixels.
+                // Per-monitor DPI awareness keeps snapping aligned on scaled displays.
+                EnableDpiAwareness();
                 if (args.Length < 3 || args[1] != "--pid")
                 {
-                    Console.WriteLine(FailureJson("INVALID_ARGUMENT", "usage: state|set|list --pid <pid> [on|off]"));
+                    Console.WriteLine(FailureJson("INVALID_ARGUMENT", "usage: state|set|restore|snap|list --pid <pid> [on|off|width,height,anchor|<zone>]"));
                     return 2;
                 }
                 uint pid;
@@ -338,13 +655,25 @@ namespace DshAlwaysOnTop
                     Console.WriteLine(result);
                     return result.IndexOf("\"ok\":true", StringComparison.Ordinal) >= 0 ? 0 : 2;
                 }
+                if (action == "snap")
+                {
+                    string result = Execute(action, pid, value);
+                    Console.WriteLine(result);
+                    return result.IndexOf("\"ok\":true", StringComparison.Ordinal) >= 0 ? 0 : 2;
+                }
+                if (action == "restore")
+                {
+                    string result = Execute(action, pid, value);
+                    Console.WriteLine(result);
+                    return result.IndexOf("\"ok\":true", StringComparison.Ordinal) >= 0 ? 0 : 2;
+                }
                 if (action == "list")
                 {
                     Console.WriteLine(Execute(action, pid, value));
                     return 0;
                 }
 
-                Console.WriteLine(FailureJson("INVALID_ACTION", "expected state, set, or list"));
+                Console.WriteLine(FailureJson("INVALID_ACTION", "expected state, set, restore, snap, or list"));
                 return 2;
             }
             catch (Exception error)

@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "保持置顶",
-    "description": "在 Windows 窗口控制按钮旁添加图钉按钮，让 DSH 窗口保持在其它窗口前方。",
+    "title": "保持置顶（取消后居中）",
+    "description": "在 Windows 窗口控制按钮旁添加图钉：轻点置顶，按住拖动可把窗口贴靠到四角或半屏；从贴靠位置取消置顶后，窗口恢复启动默认大小并回到工作区中心。",
     "detail": "docs/DETAIL.md"
   }
 }

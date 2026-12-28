@@ -1,16 +1,16 @@
 {
-  "name": "dsh-titlebar-pin",
+  "name": "dsh-always-on-top-c",
   "version": "1.0.0",
-  "description": "Adds a pin button beside the Windows title-bar controls to keep the DSH window on top.",
+  "description": "Adds a Windows title-bar pin for always-on-top and eight-way window snapping; unpinning a snapped window returns it to the center at the default startup size.",
   "license": "MIT",
   "author": "PINKSTAR-SAMA",
-  "homepage": "https://github.com/PINKSTAR-SAMA/dsh-titlebar-pin#readme",
+  "homepage": "https://github.com/PINKSTAR-SAMA/dsh-always-on-top-c#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/PINKSTAR-SAMA/dsh-titlebar-pin.git"
+    "url": "git+https://github.com/PINKSTAR-SAMA/dsh-always-on-top-c.git"
   },
   "bugs": {
-    "url": "https://github.com/PINKSTAR-SAMA/dsh-titlebar-pin/issues"
+    "url": "https://github.com/PINKSTAR-SAMA/dsh-always-on-top-c/issues"
   },
   "keywords": [
     "dsh",
